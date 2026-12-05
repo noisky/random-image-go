@@ -7,11 +7,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"random-image-go/internal/config"
+	"random-image-go/internal/image"
+	"random-image-go/internal/stats"
 )
 
-// NewEngine 构建并配置 Gin 引擎、中间件与基础健康检查路由。
-func NewEngine(cfg *config.Config, log *slog.Logger) *gin.Engine {
+// NewEngine 构建并配置 Gin 引擎、中间件、首页、健康检查及图片业务路由。
+func NewEngine(cfg *config.Config, log *slog.Logger, imgSvc *image.Service, statsStore *stats.Store) *gin.Engine {
 	gin.SetMode(cfg.Server.Mode)
+	startedAt := time.Now()
 
 	r := gin.New()
 	r.HandleMethodNotAllowed = true
@@ -32,10 +35,20 @@ func NewEngine(cfg *config.Config, log *slog.Logger) *gin.Engine {
 		writeError(c, http.StatusMethodNotAllowed, "method not allowed")
 	})
 
-	// 固定保留路径：服务健康检查
+	// 固定保留路径：首页、运行统计接口与服务健康检查
+	r.GET("/", handleHomePage())
+	r.HEAD("/", handleHomePage())
+	r.GET("/api/stats", handleStatsAPI(cfg, imgSvc, statsStore, startedAt))
 	r.GET(config.DefaultHealthPath, handleHealthz(cfg.App))
 
-	// TODO: 在此处挂载随机图片业务路由
+	// 挂载随机图片与每日图片业务路由（仅对图片路由组启用防盗链中间件）
+	if imgSvc != nil {
+		imgGroup := r.Group("", refererMiddleware(imgSvc))
+		imgGroup.GET("/random/:group", handleRandomImage(imgSvc, statsStore))
+		imgGroup.HEAD("/random/:group", handleRandomImage(imgSvc, statsStore))
+		imgGroup.GET("/today/:group", handleTodayImage(imgSvc, statsStore))
+		imgGroup.HEAD("/today/:group", handleTodayImage(imgSvc, statsStore))
+	}
 
 	return r
 }

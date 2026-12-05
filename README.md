@@ -1,92 +1,142 @@
 # random-image-go
 
-基于 Go + Gin 构建的轻量级随机图片服务（当前为通用基础骨架阶段，业务接口持续完善中）。
+使用 Go 编写的随机图片 API 服务。
 
-## 当前基础能力
+![首页预览](docs/images/random-image-go-screenshot.png)
 
-- **开箱即用的配置系统**：支持「内置默认值 → 可选 YAML 文件（`-config` 或同目录 `config.yaml`）→ `APP_` 环境变量」三级配置加载与启动校验。
-- **结构化链路日志**：基于 `slog` 与 `lumberjack`，支持 `json` / `text` 格式、`stdout` / `file` / `both` 输出、日志自动轮转及 `request_id` 上下文透传。
-- **HTTP 中间件体系**：内置 `X-Request-ID` 生成与透传、分级访问日志、Panic 安全恢复、可配置 CORS 跨域及统一 JSON 错误响应。
-- **基础探活与优雅停机**：内置 `GET /healthz` 健康检查接口，支持监听 `SIGINT` / `SIGTERM` 信号并等待在途请求完成。
-- **容器化部署模板**：提供极简 Alpine 静态二进制 `Dockerfile` 与 `docker-compose.yaml`。
+## 核心特性
 
-## 目录结构
-
-```text
-random-image-go/
-├── cmd/
-│   └── server/
-│       └── main.go              # 服务入口与优雅停机
-├── internal/
-│   ├── config/
-│   │   └── config.go            # 全局配置定义、加载与校验
-│   └── server/
-│       ├── logger.go            # 结构化日志与轮转封装
-│       ├── middleware.go        # RequestID / 日志 / 恢复 / CORS 中间件
-│       └── server.go            # Gin 引擎装配与 /healthz 路由
-├── config.example.yaml          # 配置文件示例
-├── docker-compose.yaml          # Docker Compose 编排模板
-├── Dockerfile                   # 静态二进制运行镜像模板
-├── Makefile                     # 常用构建与运行命令
-├── go.mod
-└── go.sum
-```
+- **随机 / 每日两套接口**：`/random/:group` 每次随机出图，`/today/:group` 每天固定一张、0 点自动换图。
+- **按分组存 JSON**：一个分组一个 `.json` 文件，想加新分组直接丢个文件进 `data/groups/` 就行。
+- **改文件免重启**：增删改 JSON 自动生效；手误改坏文件也不会把服务搞挂，会自动保底用旧数据。
+- **自带防盗链**：支持域名白名单、空 Referer 开关、指定分组放行，被拒可返回 403 或跳提示图。
+- **调用统计**：按天记录有效调用存到 `data/stats.json`，保留近 1 年明细，定时落盘且停机不丢数据。
+- **内置状态首页**：打开 `/` 就能预览图片、查接口文档，查看今日 / 近 7 天 / 30 天 / 累计调用和趋势图（每 30 秒自动刷新）。
+- **302 和 JSON 都支持**：默认直接 302 跳转（放 `<img>` 里就能用），加 `?format=json` 拿链接地址。
+- **零配置开跑**：不写配置文件也能直接启动，需要定制时支持 YAML 和 `APP_` 环境变量。
 
 ## 快速开始
 
-### 1. 本地运行
-
-无需任何配置文件即可使用内置默认值启动（默认监听 `0.0.0.0:8080`）：
+不需要配置文件，直接启动即可（默认监听 `0.0.0.0:8080`）：
 
 ```bash
 go run ./cmd/server
 ```
 
-指定配置文件或通过环境变量覆盖配置：
+首次启动会自动创建 `data/`、`data/groups/`、`data/referer.json` 和 `data/stats.json`，浏览器打开 `http://127.0.0.1:8080/` 即可查看首页。
+
+如需指定配置文件或用环境变量覆盖：
 
 ```bash
-# 指定配置文件启动
+# 指定配置文件
 go run ./cmd/server -config config.yaml
 
-# 使用环境变量覆盖配置（示例）
+# 环境变量覆盖（APP_ 前缀）
 APP_SERVER_PORT=9090 APP_LOG_LEVEL=debug go run ./cmd/server
 ```
 
-### 2. 健康检查探活
+## 数据文件怎么写
 
-```bash
-curl http://127.0.0.1:8080/healthz
-```
+### 1. 图片分组：`data/groups/<分组名>.json`
 
-示例响应：
+例如创建 `data/groups/blog-pc.json`，对应的接口就是 `/random/blog-pc` 和 `/today/blog-pc`。
+
+`items` 是对象数组，只有 `url` 必填，其他字段都可选（`enabled` 不写默认启用）：
 
 ```json
 {
-  "request_id": "7149214a1e62450c9850acebfeab86f0",
-  "service": "random-image-go",
-  "status": "up",
-  "time": "2026-12-04T00:24:41+08:00",
-  "version": "0.1.0"
+  "name": "博客 PC 端图片",
+  "enabled": true,
+  "items": [
+    {
+      "id": "img_001",
+      "url": "https://img.example.com/pc/1.jpg",
+      "title": "雪山",
+      "enabled": true
+    },
+    {
+      "url": "https://img.example.com/pc/2.jpg"
+    }
+  ]
 }
 ```
 
-### 3. 常用构建命令
+### 2. 防盗链：`data/referer.json`
 
-项目提供了 `Makefile` 快捷命令：
+首次启动会自动生成默认文件（默认关闭防盗链）：
 
-```bash
-make run                # 直接运行服务
-make build              # 编译当前平台二进制到 bin/random-image-go
-make build-linux        # 交叉编译 Linux amd64 静态二进制
-make build-linux-arm64  # 交叉编译 Linux arm64 静态二进制
-make tidy               # 整理 Go 模块依赖
+```json
+{
+  "enabled": false,
+  "allow_empty": true,
+  "allow_domains": [
+    "example.com"
+  ],
+  "exclude_groups": [
+    "public"
+  ],
+  "deny_redirect_url": ""
+}
 ```
 
-## 配置与部署
+- `enabled`：是否开启防盗链。
+- `allow_empty`：是否允许没有 `Referer` 的直接访问。
+- `allow_domains`：白名单域名，填 `example.com` 会同时放行 `example.com` 和 `*.example.com`。
+- `exclude_groups`：不检查防盗链的分组名。
+- `deny_redirect_url`：被拒绝时跳转的提示图地址；留空则直接返回 `403` JSON。
 
-- 完整配置项说明与默认值请参考 [config.example.yaml](config.example.yaml)。
-- 如需使用 Docker 部署，可先执行 `make build-linux` 生成静态二进制产物，再运行 `make docker-up`（详见 [Dockerfile](Dockerfile) 与 [docker-compose.yaml](docker-compose.yaml)）。
+### 3. 调用统计：`data/stats.json`
+
+程序自动维护，无需手动编辑。请求在内存中实时计数，每 30 秒自动落盘（停机前也会强制刷盘），自动清理超过 365 天的历史明细，同时保留上线以来的累计总数。
+
+## 接口说明
+
+| 接口 | 说明 |
+| :--- | :--- |
+| `GET /` | 内置首页（实时图片预览、运行状态、调用统计与接口文档） |
+| `GET /random/:group` | 随机图片，默认 302 跳转（支持 `HEAD` 和 `?format=json`） |
+| `GET /today/:group` | 每日图片，默认 302 跳转并缓存至次日 0 点（支持 `HEAD` 和 `?format=json`） |
+| `GET /api/stats` | 服务运行状态、分组概览与今日 / 近 7 天 / 30 天 / 累计统计 JSON |
+| `GET /healthz` | 服务健康检查 |
+
+`?format=json` 返回示例：
+
+```json
+{
+  "group": "blog-pc",
+  "url": "https://img.example.com/pc/1.jpg",
+  "date": "2026-12-05",
+  "request_id": "06a194bcd3534da7ae69bbfbe0bafbc6"
+}
+```
+
+## 常用命令与部署
+
+```bash
+make run                # 本地运行
+make build              # 编译当前平台二进制到 bin/random-image-go
+make build-linux        # 交叉编译 Linux amd64 二进制
+make build-linux-arm64  # 交叉编译 Linux arm64 二进制
+make docker-up          # 使用 Docker Compose 启动
+```
+
+Windows PowerShell（无 `make` 时直接编译 Linux 二进制）：
+
+```powershell
+# Linux amd64
+$env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="amd64"
+go build -trimpath -ldflags="-s -w" -o bin/random-image-go ./cmd/server
+Remove-Item Env:CGO_ENABLED, Env:GOOS, Env:GOARCH
+
+# Linux arm64
+$env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="arm64"
+go build -trimpath -ldflags="-s -w" -o bin/random-image-go ./cmd/server
+Remove-Item Env:CGO_ENABLED, Env:GOOS, Env:GOARCH
+```
+
+- 完整配置项见 [config.example.yaml](config.example.yaml)。
+- Docker 部署时 [docker-compose.yaml](docker-compose.yaml) 会把本地 `./data` 挂载到容器 `/app/data`，直接在宿主机改 JSON 就能热更新。
 
 ## 开源协议
 
-基于 [MIT License](LICENSE) 开源。
+[MIT License](LICENSE)

@@ -10,9 +10,12 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"random-image-go/internal/config"
+	"random-image-go/internal/image"
 	"random-image-go/internal/server"
+	"random-image-go/internal/stats"
 )
 
 // main 解析命令行参数并启动服务。
@@ -60,10 +63,33 @@ func run(configPath string) error {
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// 4. 预留业务服务初始化位置（后续在此接入随机图片服务，并复用 sigCtx）
+	// 4. 初始化图片分组仓库、无锁内存快照、防盗链配置与目录级热重载监听
+	loc, err := time.LoadLocation(cfg.Image.Timezone)
+	if err != nil {
+		return fmt.Errorf("load image timezone %s: %w", cfg.Image.Timezone, err)
+	}
+	imgRepo := image.NewJSONRepository(cfg.Image.DataDir)
+	imgStore := image.NewStore(imgRepo, log)
+	if err := imgStore.LoadAll(); err != nil {
+		return fmt.Errorf("load image data: %w", err)
+	}
+	if cfg.Image.Watch {
+		watcher := image.NewWatcher(imgRepo, imgStore, cfg.Image.WatchDebounce, log)
+		if err := watcher.Start(sigCtx); err != nil {
+			return fmt.Errorf("start image watcher: %w", err)
+		}
+	}
+	imgSvc := image.NewService(imgStore, loc)
+
+	// 初始化接口调用统计存储并启动定时异步刷盘
+	statsStore := stats.NewStore(cfg.Image.DataDir, cfg.Stats.RetentionDays, cfg.Stats.FlushInterval, loc, log)
+	if err := statsStore.Load(); err != nil {
+		return fmt.Errorf("load stats data: %w", err)
+	}
+	statsStore.Start(sigCtx)
 
 	// 5. 装配 HTTP 服务并显式配置超时参数
-	engine := server.NewEngine(cfg, log)
+	engine := server.NewEngine(cfg, log, imgSvc, statsStore)
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr(),
 		Handler:           engine,
@@ -100,7 +126,15 @@ func run(configPath string) error {
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("graceful shutdown failed", slog.String("error", err.Error()))
+		_ = statsStore.Flush()
 		return fmt.Errorf("http server shutdown: %w", err)
+	}
+
+	// 停机前将内存中尚未落盘的统计数据强制写入磁盘
+	if err := statsStore.Flush(); err != nil {
+		log.Error("调用统计停机刷盘失败", slog.String("error", err.Error()))
+	} else {
+		log.Info("调用统计数据已落盘保存")
 	}
 
 	log.Info("http server stopped cleanly")

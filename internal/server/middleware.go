@@ -21,6 +21,21 @@ import (
 // RequestIDHeader 请求 ID 使用的标准 HTTP 头部名称。
 const RequestIDHeader = "X-Request-ID"
 
+// accessLogMetaKey 保存在 Gin 上下文中的业务访问日志键名。
+const accessLogMetaKey = "access_log_meta"
+
+// accessLogMeta 供业务路由透传给访问日志中间件的扩展字段。
+type accessLogMeta struct {
+	Group    string
+	Format   string
+	ImageURL string
+}
+
+// setAccessLogMeta 将图片业务维度字段写入当前请求上下文。
+func setAccessLogMeta(c *gin.Context, meta accessLogMeta) {
+	c.Set(accessLogMetaKey, meta)
+}
+
 // errorResponse 轻量标准错误响应体。
 type errorResponse struct {
 	Status    int    `json:"status"`
@@ -104,6 +119,22 @@ func accessLogMiddleware(log *slog.Logger) gin.HandlerFunc {
 			slog.Int("status", status),
 			slog.Float64("duration_ms", float64(latency.Microseconds())/1000.0),
 			slog.String("client_ip", c.ClientIP()),
+		}
+		if route := c.FullPath(); route != "" {
+			attrs = append(attrs, slog.String("route", route))
+		}
+		if rawMeta, ok := c.Get(accessLogMetaKey); ok {
+			if meta, ok := rawMeta.(accessLogMeta); ok {
+				if meta.Group != "" {
+					attrs = append(attrs, slog.String("group", meta.Group))
+				}
+				if meta.Format != "" {
+					attrs = append(attrs, slog.String("format", meta.Format))
+				}
+				if meta.ImageURL != "" {
+					attrs = append(attrs, slog.String("image_url", meta.ImageURL))
+				}
+			}
 		}
 		if query != "" {
 			attrs = append(attrs, slog.String("query", query))

@@ -23,6 +23,8 @@ type Config struct {
 	Server     ServerConfig `mapstructure:"server"`
 	Log        LogConfig    `mapstructure:"log"`
 	CORS       CORSConfig   `mapstructure:"cors"`
+	Image      ImageConfig  `mapstructure:"image"`
+	Stats      StatsConfig  `mapstructure:"stats"`
 	Source     string       `mapstructure:"-"` // 配置来源：default | file
 	ConfigFile string       `mapstructure:"-"` // 实际加载的外部配置文件路径
 }
@@ -72,12 +74,26 @@ type CORSConfig struct {
 	MaxAgeSeconds int      `mapstructure:"max_age_seconds"`
 }
 
+// ImageConfig 图片数据存储、热重载与时区配置。
+type ImageConfig struct {
+	DataDir       string        `mapstructure:"data_dir"`
+	Watch         bool          `mapstructure:"watch"`
+	WatchDebounce time.Duration `mapstructure:"watch_debounce"`
+	Timezone      string        `mapstructure:"timezone"`
+}
+
+// StatsConfig 接口调用统计落盘与保留策略配置。
+type StatsConfig struct {
+	FlushInterval time.Duration `mapstructure:"flush_interval"`
+	RetentionDays int           `mapstructure:"retention_days"`
+}
+
 // Default 返回开箱即用的内置默认配置。
 func Default() *Config {
 	return &Config{
 		App: AppConfig{
 			Name:    "random-image-go",
-			Version: "0.1.0",
+			Version: "1.0.0",
 		},
 		Server: ServerConfig{
 			Host:              "0.0.0.0",
@@ -106,6 +122,16 @@ func Default() *Config {
 			AllowHeaders:  []string{"Origin", "Content-Type", "Accept", "X-Request-ID"},
 			ExposeHeaders: []string{"X-Request-ID"},
 			MaxAgeSeconds: 86400,
+		},
+		Image: ImageConfig{
+			DataDir:       "data",
+			Watch:         true,
+			WatchDebounce: 300 * time.Millisecond,
+			Timezone:      "Asia/Shanghai",
+		},
+		Stats: StatsConfig{
+			FlushInterval: 30 * time.Second,
+			RetentionDays: 365,
 		},
 	}
 }
@@ -189,6 +215,24 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("invalid log.output %q (expected stdout|file|both)", c.Log.Output)
 	}
+	if strings.TrimSpace(c.Image.DataDir) == "" {
+		return errors.New("image.data_dir is required")
+	}
+	if c.Image.Watch && c.Image.WatchDebounce <= 0 {
+		return errors.New("image.watch_debounce must be positive when image.watch is enabled")
+	}
+	if strings.TrimSpace(c.Image.Timezone) == "" {
+		return errors.New("image.timezone is required")
+	}
+	if _, err := time.LoadLocation(c.Image.Timezone); err != nil {
+		return fmt.Errorf("invalid image.timezone %q: %w", c.Image.Timezone, err)
+	}
+	if c.Stats.FlushInterval <= 0 {
+		return errors.New("stats.flush_interval must be positive")
+	}
+	if c.Stats.RetentionDays <= 0 {
+		return errors.New("stats.retention_days must be positive")
+	}
 	return nil
 }
 
@@ -221,6 +265,14 @@ func applyDefaults(v *viper.Viper, def *Config) {
 	v.SetDefault("cors.allow_headers", def.CORS.AllowHeaders)
 	v.SetDefault("cors.expose_headers", def.CORS.ExposeHeaders)
 	v.SetDefault("cors.max_age_seconds", def.CORS.MaxAgeSeconds)
+
+	v.SetDefault("image.data_dir", def.Image.DataDir)
+	v.SetDefault("image.watch", def.Image.Watch)
+	v.SetDefault("image.watch_debounce", def.Image.WatchDebounce)
+	v.SetDefault("image.timezone", def.Image.Timezone)
+
+	v.SetDefault("stats.flush_interval", def.Stats.FlushInterval)
+	v.SetDefault("stats.retention_days", def.Stats.RetentionDays)
 }
 
 // applyCommaEnvSlice 读取逗号分隔的环境变量覆盖字符串切片字段。

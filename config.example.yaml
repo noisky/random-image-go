@@ -5,7 +5,7 @@
 # 应用基础信息
 app:
   name: "random-image-go"      # 服务名称（写入日志与 /healthz 响应）
-  version: "0.1.0"             # 服务版本号
+  version: "1.0.0"             # 服务版本号
 
 # HTTP 服务配置
 server:
@@ -45,3 +45,15 @@ cors:
   expose_headers:              # 允许浏览器前端读取的响应头
     - "X-Request-ID"
   max_age_seconds: 86400       # 预检请求（OPTIONS）缓存时长（秒）
+
+# 图片数据与热重载配置
+image:
+  data_dir: "data"             # 数据根目录（内含 referer.json、stats.json 与 groups/*.json）
+  watch: true                  # 是否启用目录级文件变更热重载
+  watch_debounce: "300ms"      # 热重载防抖窗口时长
+  timezone: "Asia/Shanghai"    # /today 换图、零点缓存及按日统计使用的时区
+
+# 接口调用统计配置
+stats:
+  flush_interval: "30s"        # 内存统计定时异步落盘间隔
+  retention_days: 365          # 每日明细保留天数（默认近 1 年）
